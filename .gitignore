@@ -1,0 +1,6 @@
+/.phase1-check-*/
+/build/
+/dist/
+*.egg-info/
+__pycache__/
+*.sqlite3*
