@@ -1,3 +1,10 @@
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img src="https://img.shields.io/badge/Textual-TUI-5A4FCF">
+  <img src="https://img.shields.io/badge/SQLite-local%20storage-003B57?logo=sqlite&logoColor=white">
+  <img src="https://img.shields.io/badge/status-v1.0-2ea44f">
+</p>
+
 # ame-backlog
 
 An offline-first terminal app for keeping a game library and choosing what to play next.
@@ -6,33 +13,118 @@ An offline-first terminal app for keeping a game library and choosing what to pl
 
 Track games and an opt-in backlog, import purchases, review spending, and make local backups. Steam sync and install detection are on-demand.
 
+---
+
 ## Project status
 
-The v1.0 milestone passed independent review and real-terminal checks. I also confirmed the global command works, and a live Steam sync returned 100 entries with confirmed games visible. This doesn't establish library or DLC completeness, and real-drive detection remains unverified. See the [plan](docs/06-plan.md), [product requirements](docs/01-prd.md), and [release notes](RELEASE-NOTES.md).
+The v1.0 milestone passed independent review and real-terminal checks. I confirmed the global command works, and a live Steam sync returned 100 entries with confirmed games visible.
 
-## Native installation and use
+**Scope notes:**
+- This doesn't establish library or DLC completeness
+- Real-drive detection remains unverified
 
-You'll need Python 3.10 or newer and an existing pipx setup. Clone this repository, enter its directory, and install from source; pipx may fetch build and runtime dependencies:
+Docs: [plan](docs/06-plan.md) · [product requirements](docs/01-prd.md) · [release notes](RELEASE-NOTES.md)
+
+---
+
+## Installation
+
+Requires Python 3.10+ and an existing [pipx](https://pipx.pypa.io/) setup.
 
 ```sh
+git clone <repo-url>
+cd ame-backlog
 pipx install .
+```
+
+```sh
 ame-backlog --help
 ame-backlog --demo
 ame-backlog
 ```
 
-The last command opens your persistent library. Make sure the pipx executable directory is on your `PATH`. I tested a local wheel in isolation; this isn't a GitHub download. A working global command on my end doesn't confirm which installer or executable path you'll end up using.
+The last command opens your persistent library. Make sure the pipx executable directory is on your `PATH`.
 
-`ame-backlog` opens Backlog. Press `l` to switch Library/Backlog, `n` to add a game, and `b` to queue or remove a selected entry. Use arrows or `j`/`k` to move, Enter for details, Tab for controls, Esc to go back, `/` to search, `f` for filters, and `?` for help. `p` picks from Backlog; `i` picks an installed entry. Ctrl+Q quits. `--demo` uses editable fictional entries in memory; no preferences or snapshots are read or written.
+> I tested a local wheel in isolation — this isn't a GitHub download. A working global command on my end doesn't confirm which installer or executable path you'll end up using.
 
-Press F6 to paste purchases or load a UTF-8 TXT file in normal mode. Enter one row per line, e.g. `Fictional Rocket - PHP 50.25` or `Fictional Moon - 10 [gift sent]`. Use your terminal's paste shortcut, then Tab to reach the preview button, arrows or `j`/`k` to select a row, and Enter to edit, link, create, leave unlinked, or skip. Resolve overlaps explicitly; Esc cancels an uncommitted preview, with confirmation for unsaved edits. Ctrl+T shows spending; gifts received add no spending, and gifts sent don't add ownership. Demo mode only accepts fictional paste and disables TXT import.
+---
 
-In normal mode, F7 opens Steam sync and F8 opens read-only install detection. Sync records positive observations, not proof of a complete library; detection leaves unavailable installs unknown and respects manual overrides. Both are disabled in demo mode.
+## Usage
 
-The database lives at `$XDG_DATA_HOME/ame-backlog/library.sqlite3` (default `~/.local/share/ame-backlog/library.sqlite3`); snapshots go in `$XDG_DATA_HOME/ame-backlog/backups/` (default `~/.local/share/ame-backlog/backups/`). Preferences are stored at `$XDG_CONFIG_HOME/ame-backlog/filters.json` (default `~/.config/ame-backlog/filters.json`). Imports back up before writing. Use Ctrl+B for a snapshot and Ctrl+R to choose a snapshot path, validate it, and confirm restore; a recovery snapshot preserves the prior library. Snapshots contain library and purchase fields, including raw purchase rows, notes, and manual paths, but no preferences or credentials managed by the app. Keep personal TXT files and snapshots out of version control, and don't enter secrets in these fields.
+### Navigation
 
-Steam responses establish positive observations, not library completeness. Account-specific feasibility checks don't establish coverage for other accounts. Install detection is read-only, but a missing drive produces an unknown status, not proof of uninstallation.
+| Key | Action |
+|---|---|
+| `l` | Switch Library / Backlog |
+| `n` | Add a game |
+| `b` | Queue or remove selected entry |
+| `↑↓` / `j k` | Move selection |
+| `Enter` | View details |
+| `Tab` | Reach controls |
+| `Esc` | Go back |
+| `/` | Search |
+| `f` | Filters |
+| `?` | Help |
+| `p` | Pick from Backlog |
+| `i` | Pick an installed entry |
+| `Ctrl+Q` | Quit |
+
+`--demo` uses editable fictional entries in memory — no preferences or snapshots are read or written.
+
+### Importing purchases
+
+Press **F6** to paste purchases or load a UTF-8 TXT file in normal mode.
+
+One row per line:
+```
+Fictional Rocket - PHP 50.25
+Fictional Moon - 10 [gift sent]
+```
+
+- Paste with your terminal's shortcut, then `Tab` to reach the preview button
+- Select a row with arrows or `j`/`k`, then `Enter` to edit, link, create, leave unlinked, or skip
+- Resolve overlaps explicitly
+- `Esc` cancels an uncommitted preview (confirms first if you have unsaved edits)
+- `Ctrl+T` shows spending — gifts received add no spending, gifts sent don't add ownership
+
+Demo mode only accepts fictional paste and disables TXT import.
+
+### Steam sync and install detection
+
+In normal mode:
+- **F7** — Steam sync
+- **F8** — read-only install detection
+
+Both are disabled in demo mode.
+
+> Sync records positive observations, not proof of a complete library. Detection leaves unavailable installs unknown and respects manual overrides. Account-specific feasibility checks don't establish coverage for other accounts. A missing drive produces an unknown status, not proof of uninstallation.
+
+---
+
+## Data locations
+
+| Data | Path |
+|---|---|
+| Library database | `$XDG_DATA_HOME/ame-backlog/library.sqlite3` (default `~/.local/share/ame-backlog/library.sqlite3`) |
+| Backups/snapshots | `$XDG_DATA_HOME/ame-backlog/backups/` (default `~/.local/share/ame-backlog/backups/`) |
+| Preferences | `$XDG_CONFIG_HOME/ame-backlog/filters.json` (default `~/.config/ame-backlog/filters.json`) |
+
+- Imports back up automatically before writing
+- `Ctrl+B` creates a manual snapshot
+- `Ctrl+R` lets you choose, validate, and confirm restoring a snapshot (a recovery snapshot preserves the prior library)
+
+**Snapshot contents:** library and purchase fields, including raw purchase rows, notes, and manual paths. No preferences or app-managed credentials.
+
+> Keep personal TXT files and snapshots out of version control, and don't put secrets in these fields.
+
+---
 
 ## Architecture
 
-The Python [Textual](https://textual.textualize.io/) interface calls local services for library, purchase, sync, detection, and backup operations. SQLite stores the library; preferences and JSON snapshots are kept separately. Steam sync uses HTTPS, and install detection reads local manifests with srctools. See the [technical design](docs/02-trd.md) and [schema](docs/05-schema.md).
+The Python [Textual](https://textual.textualize.io/) interface calls local services for library, purchase, sync, detection, and backup operations.
+
+- **Storage:** SQLite for the library; preferences and JSON snapshots are kept separately
+- **Steam sync:** HTTPS
+- **Install detection:** reads local manifests with `srctools`
+
+Further reading: [technical design](docs/02-trd.md) · [schema](docs/05-schema.md)
