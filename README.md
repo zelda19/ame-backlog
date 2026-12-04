@@ -125,4 +125,8 @@ The Python [Textual](https://textual.textualize.io/) interface calls local servi
 - **Steam sync:** HTTPS
 - **Install detection:** reads local manifests with `srctools`
 
-Further reading: [technical design](docs/02-trd.md) · [schema](docs/05-schema.md)
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
