@@ -24,13 +24,17 @@ Local slice verified.
 
 ## Phase 3: Sync and detection
 - **Keyboard focus lesson:** Set `AUTO_FOCUS` to the result dialog’s Close button; a focusable scroll container otherwise takes Enter without dismissing the dialog.
-- [ ] Implement the approved feasible sync path and read-only install detection, including failure safeguards and overrides.
-- **Verify:** Exercise complete, partial, failed and ambiguous responses, missing minutes, and missing drives using fixtures; exact commands and outcomes TBD.
+- **Steam completeness lesson:** An anchored, equal-count response can still omit a previously returned app; record positive observations separately and never infer absence from the response.
+- **Picker lesson:** A restored legacy Steam omission means ownership is unknown, not that the game is missing; picker eligibility uses installation evidence and backlog rules instead.
+- [x] Implement the approved sync path and read-only install detection, including safeguards and overrides.
+- **Verify:** The user reported all 22 real-terminal checks passed. The coder reported a fresh isolated `.phase1-check-9ITC3WIC/venv/bin/python -sB -m unittest discover -s tests -p test_phase3.py -v` run passed 11 tests in 6.596s, exit 0. The prior isolated full regression, `.phase1-check-9ITC3WIC/venv/bin/python -sB -m unittest discover -s tests -v`, passed 25 tests in 48.695s. Independent milestone review: PASS. The user later reported live app sync returned 100 entries with confirmed games visible; this does not establish completeness. Real-drive detection remains unverified.
 
 ## Phase 4: Daily use and release
-- [ ] Before Phase 4 UI implementation, delegate a small interactive Textual prototype to Coder medium, using the available prototype skill then and isolated fictional data. The user evaluates it and explicitly approves the final design before production UI work. No prototype is approved or built by this plan entry.
-- [ ] Complete remaining v1 features, statistics, backup/restore, privacy checks, and release preparation.
-- **Verify:** Exercise all v1 acceptance criteria, including recovery and demo isolation; exact commands and outcomes TBD.
-- **Proposed usability acceptance:** At 80x24 and larger, use the fictional demo without a mouse, README, or shortcut cheat sheet. Move a game from Library to Backlog, complete it and find it again in Library, then preview and correct a purchase and cancel without changing spending. Verify visible focus and navigation.
+- [x] Build and evaluate an isolated fictional Textual prototype. The user explicitly approved the refined design for production implementation.
+- **Resize lesson:** Use the resize event’s size for responsive rendering; the app’s cached size can still describe the previous frame when the public handler runs.
+- **Purchase draft lesson:** Compare all raw form values with the opening resolution before dismissing so Esc protects even invalid or unfinished edits.
+- [x] Complete v1 features, statistics, backup/restore, privacy checks, and local release preparation.
+- **Verify:** The user reported all 17 Phase 4 real-terminal checks passed. Independent review passed after the dirty purchase-row Esc fix. The coder reported the installed wheel command `python -sB -m unittest discover -s tests -v` passed 28 tests in 88.964s. Installed Fish `--help` and `--demo` checks at 80x24 and 140x36 exited 0 with no activation or `PYTHONPATH` and an explicit sandbox PATH. The user later reported the global command works; the installer and actual executable path remain unknown. Live sync evidence and the real-drive detection limit are noted above. Individual PRD criteria without mapped evidence remain unchecked; see the [PRD](01-prd.md).
+- **Artifact:** The coder reported isolated wheel build, installation and pip check exit 0, plus metadata, entry point, wheel/source parity and CRC checks. Final local wheel: `dist/ame_backlog-1.0.0-py3-none-any.whl`; SHA-256 `3f2a3884b1370077e015ff84952bb4f77b29cd52e24910f6ebf242e491546392`. The reported `git diff --check` exited 0 before these documentation edits.
 
-Target: December 9; not a completion commitment. Phase 0 research and Phase 1 and Phase 2 verification are complete; later phases remain open.
+Target: December 9; not a completion commitment. The v1.0 milestone passed with the verification limits above.

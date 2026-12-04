@@ -11,7 +11,7 @@ The Textual UI calls local application services for library and backlog operatio
 - Store data and configuration in their respective XDG locations. Exclude real databases, credentials, purchase lists, and backups from version control; do not put secrets in logs or backups.
 - No external access without approval. The [Phase 0 report](research/2026-12-02-steam-and-vdf-evidence.md) documents the terms and daily ceiling; completeness, endpoint-specific limits, coverage, and behavior for other accounts remain uncertain.
 - Keep the personal owner key session-only; never put it in the database, logs, backups, version control, screenshots, or demo.
-- srctools 2.7.0 is recommended for future install detection, subject to isolated integration checks. It is not a Phase 1 dependency. Local install detection is not a substitute for unsupported Steam library access.
+- Install detection uses srctools 2.7.0; live real-drive detection remains unverified. It was not a Phase 1 dependency. Local install detection is not a substitute for unsupported Steam library access.
 
 ## Decisions and reasons
 | Decision | Why | Alternatives rejected |

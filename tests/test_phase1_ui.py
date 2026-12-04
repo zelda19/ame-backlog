@@ -8,7 +8,7 @@ from textual.widgets import Button, Input, ListView, Select, Static
 
 from ame_backlog.cli import demo_store, xdg
 from ame_backlog.store import Store
-from ame_backlog.ui import BacklogApp, Editor, FilterDialog
+from ame_backlog.ui import BacklogApp, Details, Editor, FilterDialog
 
 
 class PhaseOneUI(unittest.IsolatedAsyncioTestCase):
@@ -32,7 +32,8 @@ class PhaseOneUI(unittest.IsolatedAsyncioTestCase):
                 await pilot.press(key)
                 self.assertEqual(entries.index, index, key)
             await pilot.press("enter")
-            self.assertIn("Cloud Orchard Express", str(app.query_one("#message", Static).content))
+            self.assertIsInstance(app.screen, Details)
+            self.assertEqual(app.screen.game.title, "Cloud Orchard Express")
             await pilot.press("escape", "l")
             self.assertEqual(len(app.games), 3)
             await pilot.press("l")

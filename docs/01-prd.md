@@ -17,6 +17,7 @@ One user, on one local installation, with at most one manually synced Steam acco
 - Back up before bulk operations; validate restores and retain a recovery copy. Provide an isolated fictional demo.
 
 ## Acceptance criteria
+- The v1.0 milestone passed independent review; the user reported all 17 Phase 4 real-terminal checks passed. See [verification evidence and limits](06-plan.md#phase-4-daily-use-and-release). Individual criteria below remain unchecked where the supplied evidence does not map a specific result to the criterion.
 - [ ] The library, backlog, state transitions, search, filters, sorting, picker, and CRUD behave as specified above.
 - [ ] Purchase aggregate acceptance: 30 rows, PHP 7,234.77 total, including PHP 293.96 gift sent and PHP 6,940.81 personal spending. Use fictional fixtures; do not commit personal rows or names.
 - [ ] Sync and detection meet the safety rules in [App flow](04-appflow.md).

@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -15,7 +15,7 @@ from textual.widgets import Checkbox, Input, Static, TextArea
 from ame_backlog.cli import demo_store
 from ame_backlog.detection import additional_roots, scan_installs
 from ame_backlog.steam import ENDPOINT, NoRedirect, SyncError, fetch_owned
-from ame_backlog.store import STEAM_COLUMNS, Filters, Game, Store
+from ame_backlog.store import STEAM_COLUMNS, Filters, Game, Store, read_snapshot
 from ame_backlog.ui import BacklogApp, ScanDialog, SecretInput, SteamDialog, SteamResult
 
 from test_phase2 import resolution, sandbox
@@ -83,17 +83,21 @@ class PhaseThree(unittest.TestCase):
         linked = self.store.save(Game("Custom title", source="Steam", appid=1, rating=9,
                                       backlog=1, hidden=1, hours=2, path="/fictional/manual", notes="Keep"))
         unrelated = self.store.save(Game("Fictional Game"))
+        unmatched = self.store.save(Game("Not observed", source="Steam", appid=5))
         deleted = self.store.save(Game("Deleted", source="Steam", appid=4))
         self.store.delete(deleted.id)
         self.assertEqual(self.sync(game(1, playtime_forever=200), game(2), game(4)), 2)
         first = self.store.get(linked.id)
         self.assertEqual(first, replace(linked, steam_minutes=200, presence="Returned"))
         self.assertEqual(self.store.get(unrelated.id), unrelated)
+        self.assertEqual(self.store.get(unmatched.id), unmatched)
+        self.assertIsNone(self.store.steam_sync())
+        self.assertEqual(self.store.steam_observation()[::2], (IDENTITY, 3))
         self.sync(game(1, playtime_forever=100), game(3), game(4))
         self.sync(game(1), game(3), game(4))
         self.assertEqual(self.store.get(linked.id).steam_minutes, 100)
         rows = {g.appid: g for g in self.store.list(Filters(show_hidden=True))}
-        self.assertEqual(rows[2].presence, "Not returned")
+        self.assertEqual(rows[2].presence, "Returned")
         self.assertEqual((rows[3].backlog, rows[3].steam_minutes), (0, None))
         self.assertNotIn(4, rows)
         with self.assertRaises(sqlite3.IntegrityError):
@@ -102,7 +106,8 @@ class PhaseThree(unittest.TestCase):
 
     def test_inconclusive_failed_and_mismatched_leave_state_unchanged(self):
         self.sync(game(1), game(2))
-        before = self.store.list(), self.store.steam_sync(), sorted(self.backups.iterdir())
+        before = (self.store.list(), self.store.steam_sync(), self.store.steam_observation(),
+                  sorted(self.backups.iterdir()))
         for body in (
             b"not JSON", b"{}", response(), response(game(1), game_count=2),
             response(game(1), game(1)), response(game(0)), response(game(True)),
@@ -117,7 +122,48 @@ class PhaseThree(unittest.TestCase):
         with self.assertRaisesRegex(SyncError, "bound"):
             self.store.reconcile_steam(OTHER, fetch_owned(
                 OTHER, 1, KEY, lambda _: (200, response(game(1), game(2)))), self.backups)
-        self.assertEqual((self.store.list(), self.store.steam_sync(), sorted(self.backups.iterdir())), before)
+        self.assertEqual((self.store.list(), self.store.steam_sync(), self.store.steam_observation(),
+                          sorted(self.backups.iterdir())), before)
+
+    def test_equal_count_swap_does_not_mark_absent_or_advance_full_sync(self):
+        self.sync(game(1), game(2, playtime_forever=42))
+        original = next(g for g in self.store.list() if g.appid == 2)
+        original = self.store.set_backlog(original, True)
+        self.assertIsNone(self.store.steam_sync())
+        # Preserve old metadata and flags rather than promoting or rewriting them.
+        full_sync = IDENTITY, "2000-01-01T00:00:00+00:00", 2
+        with self.store.db:
+            self.store.db.execute("INSERT INTO steam_sync VALUES (1, ?, ?, ?)", full_sync)
+        older_flag = self.store.save(Game("Legacy flag", source="Steam", appid=4,
+                                         presence="Not returned", backlog=1, install="Missing"))
+        first_observation = self.store.steam_observation()
+        self.assertEqual(self.sync(game(1), game(3, playtime_forever=15)), 2)
+        with self.subTest("omitted app and picker"):
+            self.assertEqual(self.store.get(original.id), original)
+            self.assertEqual(self.store.get(older_flag.id), older_flag)
+            self.assertEqual(self.store.pick(), original)
+        with self.subTest("full-sync record"):
+            self.assertEqual(self.store.steam_sync(), full_sync)
+            self.assertNotEqual(self.store.steam_observation()[1], first_observation[1])
+        added = next(g for g in self.store.list() if g.appid == 3)
+        self.assertEqual((added.presence, added.steam_minutes, added.backlog), ("Returned", 15, 0))
+
+    def test_picker_accepts_legacy_omission_restored_from_old_v3(self):
+        candidate = Game("Fictional Legacy Game", source="Steam", appid=1, backlog=1,
+                         presence="Not returned", created="2000-01-01", id=1)
+        legacy_sync = IDENTITY, "2000-01-01T00:00:00+00:00", 2
+        snapshot = self.path / "old-v3.json"
+        with snapshot.open("x", encoding="utf-8") as file:
+            json.dump({"version": 3, "games": [asdict(candidate)], "deleted_appids": [],
+                       "purchases": [], "steam_sync": legacy_sync}, file)
+        self.store.restore(snapshot, self.backups)
+        self.assertEqual(self.store.list(backlog=True), [candidate])
+        self.assertEqual(self.store.steam_sync(), legacy_sync)
+        self.assertIsNone(self.store.steam_observation())
+        self.assertIsNone(self.store.pick(installed_only=True))
+        self.assertEqual(self.store.pick(), candidate)
+        installed = self.store.save(replace(candidate, install="Installed"))
+        self.assertEqual(self.store.pick(installed_only=True), installed)
 
     def test_atomic_backup_failure_and_snapshot_round_trip(self):
         linked = self.store.save(Game("Fictional Round Trip", source="Steam", appid=1))
@@ -134,25 +180,83 @@ class PhaseThree(unittest.TestCase):
         """)
         with self.assertRaises(sqlite3.IntegrityError):
             self.store.reconcile_steam(IDENTITY, games, self.backups)
-        self.assertEqual((self.store.get(linked.id), self.store.steam_sync()), (linked, None))
+        self.assertEqual((self.store.get(linked.id), self.store.steam_sync(),
+                          self.store.steam_observation()), (linked, None, None))
         self.sync(game(1, playtime_forever=7))
         self.store.record_detection({1: str(self.path / "Game")}, self.backups)
-        synced = self.store.get(linked.id), self.store.steam_sync()
+        synced = self.store.get(linked.id), self.store.steam_observation()
         current = self.store.backup(self.backups)
         data = json.loads(current.read_bytes())
         self.assertNotIn(KEY, current.read_text())
         legacy = self.path / "v2.json"
         data.pop("steam_sync")
+        data.pop("steam_observation")
         data["version"] = 2
         for row in data["games"]:
             for column in STEAM_COLUMNS:
                 row.pop(column)
         legacy.write_text(json.dumps(data))
         recovery = self.store.restore(legacy, self.backups)
-        self.assertEqual((self.store.get(linked.id), self.store.steam_sync()), (linked, None))
+        self.assertEqual((self.store.get(linked.id), self.store.steam_observation()), (linked, None))
         self.store.restore(recovery, self.backups)
-        self.assertEqual((self.store.get(linked.id), self.store.steam_sync()), synced)
+        self.assertEqual((self.store.get(linked.id), self.store.steam_observation()), synced)
+        self.assertIsNone(self.store.steam_sync())
         self.assertEqual(self.store.purchases()[0].game_id, linked.id)
+
+    def test_populated_standalone_v2_sqlite_migration_and_restore(self):
+        path = self.path / "populated-v2.sqlite3"
+        legacy = sqlite3.connect(path)
+        try:
+            legacy.executescript("""
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE games (
+                    title TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
+                    status TEXT NOT NULL, backlog INTEGER NOT NULL, hidden INTEGER NOT NULL,
+                    rating INTEGER, notes TEXT NOT NULL, appid INTEGER UNIQUE,
+                    hours REAL, install TEXT NOT NULL, path TEXT NOT NULL,
+                    created TEXT NOT NULL, completed TEXT, id INTEGER PRIMARY KEY AUTOINCREMENT
+                );
+                CREATE TABLE deleted_appids (appid INTEGER PRIMARY KEY);
+                CREATE TABLE purchases (
+                    list_hash TEXT NOT NULL, occurrence INTEGER NOT NULL, raw TEXT NOT NULL,
+                    title TEXT NOT NULL, cents INTEGER, annotations TEXT NOT NULL,
+                    gift TEXT NOT NULL, kind TEXT NOT NULL,
+                    game_id INTEGER REFERENCES games(id) ON DELETE SET NULL,
+                    parent_id INTEGER REFERENCES games(id) ON DELETE SET NULL,
+                    PRIMARY KEY (list_hash, occurrence)
+                );
+                INSERT INTO games VALUES
+                    ('Fictional Base', 'Steam', 'Game', 'On Hold', 1, 0, 8, 'Keep note', 11,
+                     2.5, 'Installed', '/fictional/manual', '2000-01-01', NULL, 7),
+                    ('Fictional DLC', 'Steam', 'DLC', 'Not Started', 0, 1, NULL, '', 12,
+                     NULL, 'Unknown', '', '2000-01-01', NULL, 9);
+                INSERT INTO deleted_appids VALUES (13);
+                INSERT INTO purchases VALUES
+                    (lower(hex(zeroblob(32))), 1, 'Fictional DLC - 5 [dlc]', 'Fictional DLC',
+                     500, '[dlc]', 'Personal', 'DLC', 9, 7);
+                PRAGMA user_version = 2;
+            """)
+        finally:
+            legacy.close()
+        migrated = Store(path)
+        self.addCleanup(migrated.close)
+        self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone(), (3,))
+        games = migrated.list(Filters(show_hidden=True))
+        self.assertEqual([(g.id, g.appid, g.backlog, g.hidden) for g in games], [(7, 11, 1, 0), (9, 12, 0, 1)])
+        self.assertEqual((games[0].notes, games[0].hours, games[0].path),
+                         ("Keep note", 2.5, "/fictional/manual"))
+        for g in games:
+            self.assertEqual((g.steam_minutes, g.presence, g.detected_path), (None, "Unknown", ""))
+        self.assertEqual((migrated.steam_sync(), migrated.steam_observation()), (None, None))
+        [purchase] = migrated.purchases()
+        self.assertEqual((purchase.game_id, purchase.parent_id, purchase.cents), (9, 7, 500))
+        self.assertEqual(migrated.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        backup = migrated.backup(self.backups)
+        self.assertEqual(read_snapshot(backup), (games, [13], [purchase]))
+        self.store.restore(backup, self.backups)
+        self.assertEqual(self.store.list(Filters(show_hidden=True)), games)
+        self.assertEqual(self.store.purchases(), [purchase])
+        self.assertEqual(self.store.db.execute("SELECT appid FROM deleted_appids").fetchall(), [(13,)])
 
     def test_native_flatpak_legacy_and_external_evidence(self):
         home = self.path / "home"
@@ -232,11 +336,13 @@ class PhaseThreeUI(unittest.IsolatedAsyncioTestCase):
             await pilot.press("shift+tab", "space", "tab", "enter")
             await pilot.pause()
             self.assertIsInstance(app.screen, SteamResult)
-            self.assertIn("succeeded", app.screen.message)
+            self.assertIn("observations saved: 1", app.screen.message)
+            self.assertIn("Observation time:", app.screen.message)
+            self.assertIn("Completeness unverified; omitted entries unchanged.", app.screen.message)
             self.assertFalse(secret.value)
             await pilot.press("escape", "l", "enter")
-            self.assertIn("Steam minutes: 30", str(app.query_one("#message", Static).content))
-            await pilot.press("f8")
+            self.assertIn("Steam minutes: 30", app.screen.description)
+            await pilot.press("escape", "f8")
             self.assertIsInstance(app.screen, ScanDialog)
             self.assertTrue(app.screen.query_one(TextArea).has_focus)
             app.post_message(events.Paste(str(library)))

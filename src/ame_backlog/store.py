@@ -197,8 +197,8 @@ class Store:
             except sqlite3.Error:
                 self.close()
                 raise
-        if version < 3:
-            try:
+        try:
+            if version < 3:
                 self.db.executescript("""
                     BEGIN;
                     ALTER TABLE games ADD COLUMN steam_minutes INTEGER;
@@ -211,9 +211,15 @@ class Store:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            except sqlite3.Error:
-                self.close()
-                raise
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS steam_observation (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                    account TEXT NOT NULL, observed_at TEXT NOT NULL, game_count INTEGER NOT NULL
+                )
+            """)
+        except sqlite3.Error:
+            self.close()
+            raise
 
     def close(self) -> None:
         self.db.close()
@@ -252,20 +258,29 @@ class Store:
         return game
 
     def steam_sync(self):
+        """Legacy sync metadata, preserved but never written by GetOwnedGames."""
         return self.db.execute("SELECT account, synced_at, game_count FROM steam_sync").fetchone()
 
+    def steam_observation(self):
+        """Account, UTC time and row count of the latest accepted positive observation."""
+        return self.db.execute("SELECT account, observed_at, game_count FROM steam_observation").fetchone()
+
+    def steam_account(self):
+        state = self.steam_observation() or self.steam_sync()
+        return state[0] if state else None
+
     def verify_account(self, identity):
-        previous = self.steam_sync()
-        if not account_id(identity) or (previous and identity != previous[0]):
+        bound = self.steam_account()
+        if not account_id(identity) or (bound and identity != bound):
             raise SyncError("SteamID64 is invalid or differs from this library’s bound account. No changes made.")
-        return previous
 
     def reconcile_steam(self, identity: str, games: tuple[OwnedGame, ...], directory: Path) -> int:
         if self.memory or directory is None or not games:
             raise SyncError("Sync requires a nonempty response and a local pre-sync backup.")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            previous = self.verify_account(identity)
+            self.verify_account(identity)
+            previous = self.steam_observation() or self.steam_sync()
             known = dict(self.db.execute("SELECT appid, presence FROM games WHERE appid IS NOT NULL"))
             returned = {g.appid for g in games}
             prior_returned = {appid for appid, state in known.items() if state == "Returned"}
@@ -285,9 +300,8 @@ class Store:
                     self.insert_game(Game(game.title, source="Steam", appid=game.appid,
                                           steam_minutes=game.minutes, presence="Returned",
                                           created=date.today().isoformat()))
-            self.db.executemany("UPDATE games SET presence = 'Not returned' WHERE appid = ?",
-                                ((appid,) for appid in known.keys() - returned))
-            self.db.execute("INSERT OR REPLACE INTO steam_sync VALUES (1, ?, ?, ?)",
+            # Count, overlap and a known owned app do not certify completeness.
+            self.db.execute("INSERT OR REPLACE INTO steam_observation VALUES (1, ?, ?, ?)",
                             (identity, datetime.now(timezone.utc).isoformat(), len(games)))
         return len(returned - deleted)
 
@@ -397,7 +411,7 @@ class Store:
 
     def pick(self, *, installed_only: bool = False) -> Game | None:
         candidates = [g for g in self.list(backlog=True) if g.status not in (*FINISHED, "On Hold")
-                      and g.presence != "Not returned" and g.effective_install != "Missing"
+                      and g.effective_install != "Missing"
                       and (not installed_only or g.effective_install == "Installed")]
         return choice(candidates) if candidates else None
 
@@ -412,6 +426,7 @@ class Store:
             "deleted_appids": [row[0] for row in self.db.execute("SELECT appid FROM deleted_appids")],
             "purchases": [asdict(row) for row in self.purchases()],
             "steam_sync": self.steam_sync(),
+            "steam_observation": self.steam_observation(),
         }, ensure_ascii=True, allow_nan=False).encode("ascii")
         if len(payload) > SNAPSHOT_LIMIT:
             raise ValueError("Snapshot is too large.")
@@ -423,7 +438,7 @@ class Store:
         return path
 
     def restore(self, source: Path, directory: Path) -> Path:
-        games, deleted, purchases, sync = read_snapshot(source, include_sync=True)
+        games, deleted, purchases, sync, observation = read_snapshot(source, include_sync=True)
         with self.db:
             # Block concurrent writers between the recovery snapshot and replacement.
             self.db.execute("BEGIN IMMEDIATE")
@@ -432,11 +447,14 @@ class Store:
             self.db.execute("DELETE FROM games")
             self.db.execute("DELETE FROM deleted_appids")
             self.db.execute("DELETE FROM steam_sync")
+            self.db.execute("DELETE FROM steam_observation")
             self.db.executemany(INSERT, (tuple(asdict(g).values()) for g in games))
             self.db.executemany("INSERT INTO deleted_appids VALUES (?)", ((i,) for i in deleted))
             self.db.executemany(PURCHASE_INSERT, (tuple(asdict(row).values()) for row in purchases))
             if sync is not None:
                 self.db.execute("INSERT INTO steam_sync VALUES (1, ?, ?, ?)", sync)
+            if observation is not None:
+                self.db.execute("INSERT INTO steam_observation VALUES (1, ?, ?, ?)", observation)
         return recovery
 
 
@@ -456,6 +474,8 @@ def read_snapshot(source: Path, *, include_sync=False):
             keys.add("purchases")
         if version == 3:
             keys.add("steam_sync")
+            if "steam_observation" in snapshot:
+                keys.add("steam_observation")
         if (type(version) is not int or version not in (1, 2, 3) or set(snapshot) != keys
                 or not isinstance(snapshot["games"], list) or not isinstance(snapshot["deleted_appids"], list)):
             raise ValueError
@@ -494,16 +514,21 @@ def read_snapshot(source: Path, *, include_sync=False):
             occurrences.add(key)
             purchases.append(row)
         sync = snapshot.get("steam_sync")
-        if sync is not None:
-            if (not isinstance(sync, list) or len(sync) != 3 or not account_id(sync[0])
-                    or not isinstance(sync[1], str) or type(sync[2]) is not int
-                    or not 1 <= sync[2] <= 50_000):
+        observation = snapshot.get("steam_observation")
+        for state in (sync, observation):
+            if state is None:
+                continue
+            if (not isinstance(state, list) or len(state) != 3 or not account_id(state[0])
+                    or not isinstance(state[1], str) or type(state[2]) is not int
+                    or not 1 <= state[2] <= 50_000):
                 raise ValueError
-            if datetime.fromisoformat(sync[1]).tzinfo != timezone.utc:
+            if datetime.fromisoformat(state[1]).tzinfo != timezone.utc:
                 raise ValueError
-        elif any(g.presence != "Unknown" or g.steam_minutes is not None for g in games):
+        if sync and observation and sync[0] != observation[0]:
+            raise ValueError
+        if not (sync or observation) and any(g.presence != "Unknown" or g.steam_minutes is not None for g in games):
             raise ValueError
     except (ValueError, TypeError, RecursionError):
         raise ValueError("Invalid library snapshot (expected version 1, 2 or 3).") from None
     result = games, deleted, purchases
-    return (*result, sync) if include_sync else result
+    return (*result, sync, observation) if include_sync else result

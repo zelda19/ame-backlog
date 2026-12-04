@@ -173,6 +173,7 @@ class PhaseTwo(unittest.TestCase):
         recovery_count = len(list(self.backups.glob("recovery-*.json")))
         payload["purchases"][0]["game_id"] = 91827
         payload.pop("steam_sync")
+        payload.pop("steam_observation")
         payload.update(version=2, games=legacy_games)
         invalid = self.path / "invalid-v2.json"
         invalid.write_text(json.dumps(payload), encoding="utf-8")

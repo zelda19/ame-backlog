@@ -7,10 +7,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Footer, Input, Label, ListItem, ListView, Select, Static, TextArea
+from textual.widgets import Button, Checkbox, Input, Label, ListItem, ListView, Select, Static, TextArea
 
 from .cli import load_filters, save_filters
 from .detection import additional_roots, scan_installs
@@ -22,6 +23,13 @@ from .store import (
 from .steam import SyncError, fetch_owned, https_get
 
 LOCAL_ERRORS = (OSError, ValueError, sqlite3.Error)
+BANNER = r"""                        _                _         _
+   __ _ _ __ ___   ___  | |__   __ _  ___| | __    | | ___   __ _   _ __ ___   __ _ _ __   __ _  __ _  ___ _ __
+  / _` | '_ ` _ \ / _ \ | '_ \ / _` |/ __| |/ /____| |/ _ \ / _` | | '_ ` _ \ / _` | '_ \ / _` |/ _` |/ _ \ '__|
+ | (_| | | | | | |  __/ | |_) | (_| | (__|   <_____| | (_) | (_| | | | | | | | (_| | | | | (_| | (_| |  __/ |
+  \__,_|_| |_| |_|\___| |_.__/ \__,_|\___|_|\_\    |_|\___/ \__, | |_| |_| |_|\__,_|_| |_|\__,_|\__, |\___|_|
+                                                            |___/                               |___/"""
+BANNER_WIDTH = max(map(len, BANNER.splitlines()))
 
 
 def select(name, options, value):
@@ -40,13 +48,15 @@ class Dialog(ModalScreen):
 
 
 class Confirm(Dialog):
+    AUTO_FOCUS = "#cancel"
+
     def __init__(self, prompt):
         super().__init__()
         self.prompt = prompt
 
     def compose(self):
         yield Static(self.prompt, markup=False)
-        with Horizontal():
+        with Horizontal(classes="actions"):
             yield Button("Cancel", id="cancel")
             yield Button("Confirm", id="confirm", variant="warning")
 
@@ -55,12 +65,15 @@ class Confirm(Dialog):
 
 
 class Editor(Dialog):
+    AUTO_FOCUS = "#title"
+
     def __init__(self, store, game):
         super().__init__()
         self.store, self.game = store, game
 
     def compose(self):
         g = self.game
+        yield Static("Edit game" if g.id else "Add game", classes="heading")
         with VerticalScroll():
             for name, label, value in (
                 ("title", "Title", g.title), ("source", "Source", g.source),
@@ -77,10 +90,28 @@ class Editor(Dialog):
                        else Input("" if value is None else str(value), id=name))
             yield Label("Notes (Tab to leave)")
             yield TextArea(g.notes, id="notes", tab_behavior="focus")
-            yield Static("", id="error", markup=False)
-            yield Button("Save", id="save", variant="primary")
+        yield Static("", id="error", markup=False)
+        with Horizontal(classes="actions"):
+            yield Button("Save" if g.id else "Add to Library", id="save", variant="primary")
+            yield Button("Cancel", id="cancel")
 
-    def on_button_pressed(self, _event: Button.Pressed):
+    def action_dismiss_dialog(self):
+        g = self.game
+        edited = any(self.query_one(f"#{name}", Input).value != ("" if value is None else str(value))
+                     for name, value in (("title", g.title), ("rating", g.rating), ("appid", g.appid),
+                                         ("hours", g.hours), ("path", g.path)))
+        edited |= any(widget.value != getattr(g, widget.id) for widget in self.query(Select))
+        edited |= self.query_one(TextArea).text != g.notes
+        if edited:
+            self.app.push_screen(Confirm("Discard changes to this game?"),
+                                 lambda ok: self.dismiss(None) if ok else None)
+        else:
+            self.dismiss(None)
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "cancel":
+            self.action_dismiss_dialog()
+            return
         def text(name):
             return self.query_one(f"#{name}", Input).value.strip()
 
@@ -106,11 +137,14 @@ class Editor(Dialog):
 
 
 class FilterDialog(Dialog):
+    AUTO_FOCUS = "#source"
+
     def __init__(self, filters):
         super().__init__()
         self.filters = filters
 
     def compose(self):
+        yield Static("Filter library", classes="heading")
         with VerticalScroll():
             for name, label, options in (
                 ("source", "Source", SOURCES), ("status", "Status", STATUSES),
@@ -122,7 +156,7 @@ class FilterDialog(Dialog):
                 yield select(name, options if name == "sort" else ("Any", *options),
                              getattr(self.filters, name))
             yield Checkbox("Show hidden entries", self.filters.show_hidden)
-            yield Button("Apply", variant="primary")
+        yield Button("Apply filters", variant="primary")
 
     def on_button_pressed(self, _event: Button.Pressed):
         self.dismiss(replace(
@@ -133,13 +167,26 @@ class FilterDialog(Dialog):
 
 
 class RestoreDialog(Dialog):
-    def compose(self):
-        yield Static("Restore replaces the library after validation and keeps a recovery snapshot.")
-        yield Input(placeholder="Snapshot file path", id="snapshot")
-        yield Button("Continue")
+    AUTO_FOCUS = "#snapshot"
 
-    def on_button_pressed(self, _event: Button.Pressed):
-        self.dismiss(self.query_one(Input).value.strip() or None)
+    def compose(self):
+        yield Static("Restore snapshot", classes="heading")
+        yield Static("Restore replaces the library after validation and keeps a recovery snapshot.")
+        yield Label("Snapshot file path")
+        yield Input(placeholder="Snapshot file path", id="snapshot")
+        yield Static("", id="error", markup=False)
+        with Horizontal(classes="actions"):
+            yield Button("Review restore", id="continue")
+            yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "cancel":
+            self.dismiss(None)
+        elif path := self.query_one(Input).value.strip():
+            self.dismiss(path)
+        else:
+            self.query_one("#error", Static).update("Enter a snapshot file path, or cancel.")
+            self.query_one(Input).focus()
 
 
 class SecretInput(Input):
@@ -165,6 +212,7 @@ class SteamDialog(Dialog):
 
     def compose(self):
         with VerticalScroll():
+            yield Static("Sync Steam library", classes="heading")
             yield Static("Sync only your own Steam account. Your key is sent only to Valve over HTTPS "
                          "and cleared after this request. A known owned game helps catch mismatches. "
                          "Link existing manual games by app ID before syncing; titles never auto-link.")
@@ -204,6 +252,7 @@ class ScanDialog(Dialog):
 
     def compose(self):
         with VerticalScroll():
+            yield Static("Detect Steam installations", classes="heading")
             yield Static("Scan native and Flatpak Steam libraries for known app IDs. Enter any additional "
                          "absolute library roots (parent of steamapps), one per line. "
                          "Paths are not saved as scan settings. Unknown is not uninstalled.")
@@ -237,7 +286,16 @@ class SteamResult(Dialog):
 
 
 class Entries(ListView):
-    BINDINGS = [("j", "cursor_down", "Down"), ("k", "cursor_up", "Up")]
+    BINDINGS = [("j", "cursor_down", "Down"), ("k", "cursor_up", "Up"),
+                ("home", "first", "First"), ("end", "last", "Last")]
+
+    def action_first(self):
+        if self.children:
+            self.index = 0
+
+    def action_last(self):
+        if self.children:
+            self.index = len(self.children) - 1
 
 
 class PurchaseInput(Dialog):
@@ -249,18 +307,23 @@ class PurchaseInput(Dialog):
 
     def compose(self):
         with VerticalScroll():
-            yield Label("Paste rows, e.g. Fictional Moon - PHP 10.50 [gift sent]. Tab to leave the editor.")
+            yield Static("Import purchases", classes="heading")
+            yield Label("Paste text: one purchase per line, e.g. Fictional Moon - PHP 10.50 [gift sent].")
             yield TextArea(id="purchase-text", tab_behavior="focus")
             yield Button("Preview paste", id="preview-paste", variant="primary")
             if self.allow_files:
-                yield Label("Or load a UTF-8 TXT file")
+                yield Label("Open TXT file (UTF-8)")
                 yield Input(placeholder="TXT file path", id="purchase-path")
                 yield Button("Preview TXT", id="preview-file")
             else:
                 yield Static("Demo: pasting is in memory only. TXT loading is disabled; use fictional rows.")
             yield Static("", id="error", markup=False)
+            yield Button("Cancel import", id="cancel")
 
     def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "cancel":
+            self.action_dismiss_dialog()
+            return
         try:
             if event.button.id == "preview-paste":
                 text = self.query_one(TextArea).text
@@ -283,6 +346,13 @@ class PurchaseInput(Dialog):
             )
         else:
             self.dismiss((text, *parsed))
+
+    def action_dismiss_dialog(self):
+        if self.query_one(TextArea).text.strip():
+            self.app.push_screen(Confirm("Discard pasted text? Nothing has been imported."),
+                                 lambda ok: self.dismiss(None) if ok else None)
+        else:
+            self.dismiss(None)
 
 
 class PurchaseEditor(Dialog):
@@ -323,6 +393,20 @@ class PurchaseEditor(Dialog):
             yield Static("", id="error", markup=False)
             yield Button("Apply row", id="apply", variant="primary")
             yield Button("Skip row", id="skip")
+
+    def action_dismiss_dialog(self):
+        r = self.resolution
+        original = {
+            "title": r.title, "amount": "" if r.cents is None else php(r.cents),
+            "annotations": r.annotations, "gift": r.gift, "kind": r.kind,
+            "link": -1 if r.create else r.game_id or 0, "parent": r.parent_id or 0,
+            "keep": r.keep_overlap,
+        }
+        if any(self.query_one(f"#{name}").value != value for name, value in original.items()):
+            self.app.push_screen(Confirm("Discard changes to this purchase row?"),
+                                 lambda ok: self.dismiss(None) if ok else None)
+        else:
+            self.dismiss(None)
 
     def on_mount(self):
         self.update_matches(self.resolution.title)
@@ -383,12 +467,16 @@ class PurchasePreview(Dialog):
         self.resolutions = {}
 
     def compose(self):
-        yield Static("Review purchases: arrows/j/k, Enter to resolve a row, Tab to import, Esc to cancel.")
+        yield Static("Purchase preview", classes="heading")
+        yield Static("↑/↓ or j/k: move · Enter: edit row · Tab: controls · Esc: cancel")
         yield Static("Ordinary rows default to unlinked. Resolve invalid, overlapping, gift and DLC rows.")
         yield Entries(id="purchase-rows")
         yield Static("", id="purchase-totals", markup=False)
         yield Static("", id="error", markup=False)
-        yield Button("Import reviewed rows", id="import", variant="primary")
+        with Horizontal(classes="actions"):
+            yield Button("Import reviewed rows", id="import", variant="primary")
+            yield Button("Next issue", id="next-issue")
+            yield Button("Cancel import", id="cancel")
 
     async def on_mount(self):
         await self.refresh_rows(0)
@@ -398,6 +486,7 @@ class PurchasePreview(Dialog):
         entries = self.query_one(Entries)
         await entries.clear()
         labels, ready = [], []
+        self.issues = []
         for n, line in enumerate(self.lines, 1):
             r = self.resolutions.get(n)
             proposed = r or Resolution.from_line(line)
@@ -408,8 +497,10 @@ class PurchasePreview(Dialog):
                 status = "skipped"
             elif row.fingerprints() & self.similar and not proposed.keep_overlap:
                 status = "possible overlap — resolve"
+                self.issues.append(n - 1)
             elif not r and (line.error or line.gift != GIFTS[0] or line.kind == "DLC"):
                 status = line.error or "confirm gift / DLC"
+                self.issues.append(n - 1)
             else:
                 status = ("create entry" if proposed.create else
                           f"link #{proposed.game_id}" if proposed.game_id else "unlinked")
@@ -425,8 +516,11 @@ class PurchasePreview(Dialog):
             )))
         await entries.extend(labels)
         entries.index = index
+        self.ready = len(ready)
+        self.query_one("#import", Button).label = f"Import {self.ready} purchases"
         self.query_one("#purchase-totals", Static).update(
-            f"Ready: {len(ready)} of {len(labels)}\n{spending_text(spending(ready))}"
+            f"Ready: {self.ready} · Needs review: {len(self.issues)} · Already imported: {len(self.exact)}\n"
+            f"{spending_text(spending(ready))}"
         )
 
     def on_list_view_selected(self, event: ListView.Selected):
@@ -449,7 +543,28 @@ class PurchasePreview(Dialog):
             self.games, self.similar, self.list_hash, n,
         ), edited)
 
-    def on_button_pressed(self, _event: Button.Pressed):
+    def on_button_pressed(self, event: Button.Pressed):
+        key = event.button.id
+        if key == "cancel":
+            self.dismiss(None)
+            return
+        if key == "next-issue":
+            if self.issues:
+                rows = self.query_one(Entries)
+                rows.index = next((i for i in self.issues if rows.index is None or i > rows.index), self.issues[0])
+                rows.focus()
+            else:
+                self.query_one("#error", Static).update("No rows need review.")
+            return
+        if self.issues:
+            self.query_one("#error", Static).update(f"Row {self.issues[0] + 1}: edit and confirm, or skip.")
+        elif not self.ready:
+            self.dismiss(0)
+        else:
+            self.app.push_screen(Confirm(f"Import {self.ready} purchases?"),
+                                 lambda ok: self.commit() if ok else None)
+
+    def commit(self):
         try:
             count = self.store.import_purchases(self.text, self.resolutions, self.backups)
         except LOCAL_ERRORS as error:
@@ -461,15 +576,76 @@ class PurchasePreview(Dialog):
             self.dismiss(count)
 
 
+class Choices(Dialog):
+    AUTO_FOCUS = "#choices"
+
+    def __init__(self, title, options):
+        super().__init__()
+        self.title_text, self.options = title, options
+
+    def compose(self):
+        yield Static(self.title_text, classes="heading")
+        yield Entries(*(ListItem(Label(label, markup=False)) for _, label in self.options), id="choices")
+        yield Static("↑/↓ or j/k: move · Enter: choose · Esc: back", classes="hint")
+
+    def on_list_view_selected(self, event: ListView.Selected):
+        event.stop()
+        self.dismiss(self.options[event.index][0])
+
+
+class Details(Dialog):
+    AUTO_FOCUS = "#close"
+
+    def __init__(self, game, description):
+        super().__init__()
+        self.game, self.description = game, description
+
+    def compose(self):
+        yield Static(Text(self.game.title, no_wrap=True, overflow="ellipsis"), classes="heading")
+        with VerticalScroll():
+            yield Static(self.description, markup=False)
+        with Horizontal(classes="actions"):
+            yield Button("Edit", id="edit")
+            yield Button("Remove from Backlog" if self.game.backlog else "Add to Backlog", id="membership")
+            yield Button("Mark Completed", id="complete", disabled=self.game.status == "Completed")
+            yield Button("Back", id="close")
+        yield Static("Tab / Shift+Tab: focus · Enter: activate · Esc: back", classes="hint")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        self.dismiss(event.button.id)
+
+
 class BacklogApp(App):
     TITLE = "ame-backlog"
     CSS = """
-    #entries { height: 1fr; }
-    #summary, #message { height: auto; }
+    Screen { padding: 1 2; }
+    Static, .actions { height: auto; }
+    .actions { margin-top: 1; }
+    .heading { text-style: bold; }
+    .hint { color: $text-muted; }
+    Button { border: none; width: auto; min-width: 0; height: 1; padding: 0 1; margin-right: 1; }
+    #backlog, #library, #installed { width: 16; }
+    #wordmark { border-bottom: solid $primary; }
+    #wordmark.banner { height: 7; }
+    #wordmark:dark { border-bottom: solid #6495ed; }
+    #wordmark.banner:dark, Button.active-view:dark, Button:focus:dark { color: #6495ed; }
+    #wordmark:ansi { border-bottom: solid $primary; }
+    #wordmark.banner:ansi, Button.active-view:ansi, Button:focus:ansi { color: $foreground; }
+    Button.active-view { text-style: bold; }
+    Button:focus { text-style: bold underline reverse; }
+    Entries { height: 1fr; border: tall $border-blurred; padding: 0 1; }
+    Entries:focus { border: tall $primary; }
+    Entries:focus:dark { border: tall #6495ed; }
+    Entries:focus:ansi { border: tall $primary; }
+    Entries:focus > ListItem.-highlight { text-style: bold underline; }
+    Input:focus, TextArea:focus { border: double $primary; }
+    Input:focus:dark, TextArea:focus:dark { border: double #6495ed; }
+    Input:focus:ansi, TextArea:focus:ansi { border: double $primary; }
+    #columns { padding-left: 2; }
+    #message { min-height: 1; text-style: bold; max-height: 3; }
     #query { display: none; }
     Dialog { padding: 1 2; background: $surface; }
     TextArea { height: 5; }
-    Confirm Horizontal { height: auto; }
     #purchase-rows { height: 1fr; }
     #purchase-totals, #error, #matches { height: auto; }
     """
@@ -490,66 +666,190 @@ class BacklogApp(App):
         super().__init__()
         self.store, self.preferences, self.backups = store, preferences, backups
         self.filters = load_filters(preferences) if preferences is not None else Filters()
-        self.backlog = True
+        self.view = "Backlog"
         self.games: list[Game] = []
         self.steam_transport, self.scan_home = steam_transport, scan_home
         self.steam_busy = False
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="summary", markup=False)
+        yield Static("ame-backlog", id="wordmark", classes="heading", markup=False)
+        yield Static("Fictional demo · Session resets on exit" if self.store.memory else "Local library",
+                     classes="hint")
+        yield Static("", id="summary", classes="heading", markup=False)
+        with Horizontal(classes="actions"):
+            for name in ("Backlog", "Library", "Installed"):
+                yield Button(name, id=name.lower())
+        with Horizontal(classes="actions"):
+            for key, label in (("actions", "Actions"), ("search", "Search /"), ("add", "Add game"),
+                               ("filter", "Filter"), ("sort", "Sort"), ("clear", "Clear filters")):
+                yield Button(label, id=key)
+        yield Static("", id="criteria", classes="hint", markup=False)
         yield Input(value=self.filters.query, placeholder="Search title or notes; Enter to apply", id="query")
+        yield Static("", id="columns", classes="heading", markup=False)
         yield Entries(id="entries")
+        yield Static("", id="empty", markup=False)
+        with Horizontal(id="empty-actions", classes="actions"):
+            yield Button("Choose from Library", id="choose")
         yield Static("", id="message", markup=False)
-        yield Footer()
+        yield Static("↑/↓ or j/k Move · Enter Details · Tab Controls · / Search · ? Help", classes="hint")
 
     async def on_mount(self):
         await self.reload_list()
-        self.query_one(Entries).focus()
+        self.focus_list()
+
+    def row(self, title, status, install, terminal_width):
+        width = max(12, terminal_width - 9 - 20 - 11)
+        row = Text(" ".join(title.split()), no_wrap=True, overflow="ellipsis")
+        row.truncate(width - 2, pad=True)
+        row.append(f"  {status:<20}{install}")
+        return row
+
+    def on_resize(self, event: events.Resize):
+        if self.query("#wordmark"):
+            self.render_columns(event.size)
+
+    def render_columns(self, size):
+        mark = self.query_one("#wordmark", Static)
+        wide = size.width >= BANNER_WIDTH + 4 and size.height >= 30
+        mark.update(Text(BANNER if wide else "ame-backlog", no_wrap=True, overflow="crop"))
+        mark.set_class(wide, "banner")
+        self.query_one("#columns", Static).update(self.row("GAME", "STATUS", "INSTALL", size.width))
+        for label, g in zip(self.query_one("#entries", Entries).query(Label), self.games):
+            label.update(self.row(g.title + (" [hidden]" if g.hidden else ""), g.status,
+                                  g.effective_install, size.width))
+
+    def focus_list(self):
+        key = "#entries" if self.games else "#clear" if self.filtering else (
+            "#choose" if self.view == "Backlog" else "#actions")
+        self.query_one(key).focus()
+
+    @property
+    def filtering(self):
+        return self.filters != Filters(sort=self.filters.sort)
 
     async def reload_list(self, selected=None):
-        entries = self.query_one(Entries)
-        self.games = self.store.list(self.filters, backlog=self.backlog)
+        entries = self.query_one("#entries", Entries)
+        if selected is None and (game := self.current()):
+            selected = game.id
+        self.games = self.store.list(self.filters, backlog=self.view == "Backlog")
+        if self.view == "Installed":
+            self.games = [game for game in self.games if game.effective_install == "Installed"]
         await entries.clear()
         if self.games:
-            await entries.extend(ListItem(Label(
-                f"{g.title} · {g.status}" + (" · hidden" if g.hidden else ""), markup=False
-            )) for g in self.games)
+            await entries.extend(ListItem(Label("", markup=False)) for _ in self.games)
             entries.index = next((i for i, g in enumerate(self.games) if g.id == selected), 0)
         f = self.filters
-        view = "Backlog" if self.backlog else "Library"
-        demo = "Fictional demo | " if self.backups is None else ""
-        self.query_one("#summary", Static).update(
-            f"{demo}{view} ({len(self.games)}) | Search: {f.query or '—'} | Source: {f.source} | "
-            f"Status: {f.status} | Backlog: {f.membership} | Install: {f.install} | "
-            f"Type: {f.kind} | Sort: {f.sort} | Hidden: {'shown' if f.show_hidden else 'off'}"
-            "\nF6: Import purchases · F7: Steam sync · F8: Scan installs"
-        )
+        self.query_one("#summary", Static).update(f"{self.view} / {len(self.games)} games")
+        active = [f"{label}: {value}" for label, value in (
+            ("Source", f.source), ("Status", f.status), ("Backlog", f.membership),
+            ("Install", f.install), ("Type", f.kind)) if value != "Any"]
+        if f.query:
+            active.append(f"Search: {f.query[:24]}")
+        if f.show_hidden:
+            active.append("Hidden shown")
+        self.query_one("#criteria", Static).update(" · ".join([f"Sort: {f.sort}", *active]))
+        for name in ("Backlog", "Library", "Installed"):
+            button = self.query_one(f"#{name.lower()}", Button)
+            button.label = Text(f"[{name}]" if name == self.view else name)
+            button.set_class(name == self.view, "active-view")
+        self.query_one("#clear").display = self.filtering
+        entries.display = self.query_one("#columns").display = bool(self.games)
+        empty = self.query_one("#empty", Static)
+        empty.display = not self.games
+        empty.update("No matches in this view. Clear filters to see more games." if self.filtering else {
+            "Backlog": "Backlog is empty. Choose from Library to start.",
+            "Library": "Library is empty. Add a game to get started.",
+            "Installed": "No games are confirmed installed. Use Actions to detect installs.",
+        }[self.view])
+        self.query_one("#empty-actions").display = not self.games and self.view == "Backlog" and not self.filtering
+        self.render_columns(self.size)
 
     def say(self, text):
         self.query_one("#message", Static).update(text)
 
     def current(self):
-        index = self.query_one(Entries).index
+        index = self.query_one("#entries", Entries).index
         return self.games[index] if index is not None and 0 <= index < len(self.games) else None
 
-    async def on_list_view_selected(self, _event: ListView.Selected):
+    async def on_list_view_selected(self, event: ListView.Selected):
+        if event.list_view.id != "entries":
+            return
         if g := self.current():
-            steam = ""
-            if g.appid is not None:
-                steam = (f"\nApp ID {g.appid} · {g.presence} · Steam minutes: "
-                         f"{g.steam_minutes if g.steam_minutes is not None else 'unknown'}"
-                         f"\nLast scan evidence: {g.detected_path or 'unknown'}")
-            self.say(f"{g.title} | {g.source} / {g.kind} | {g.status} | Queue: {'yes' if g.backlog else 'no'}"
-                     f"\nRating: {g.rating or '—'} | Manual hours: {g.hours if g.hours is not None else '—'} | "
-                     f"Install: {g.effective_install} | Last completion: {g.completed or '—'}"
-                     f"\nManual install: {g.install} {g.path}{steam}"
-                     f"\nLinked personal spend: {php(self.store.prices().get(g.id))}"
-                     f"\n{g.notes}")
+            self.show_details(g)
+
+    def show_details(self, g):
+        steam = ""
+        if g.appid is not None:
+            presence = {"Returned": "Previously observed on Steam", "Unknown": "Ownership unknown",
+                        "Not returned": "Legacy omission (ownership unknown)"}[g.presence]
+            steam = (f"\nApp ID {g.appid} · {presence} · Steam minutes: "
+                     f"{g.steam_minutes if g.steam_minutes is not None else 'unknown'}"
+                     f"\nLast scan evidence: {g.detected_path or 'unknown'}")
+        description = (f"{g.source} / {g.kind} · {g.status} · Backlog: {'yes' if g.backlog else 'no'}"
+                       f"\nRating: {g.rating or '—'} · Manual hours: {g.hours if g.hours is not None else '—'}"
+                       f"\nInstall: {g.effective_install} · Last completion: {g.completed or '—'}"
+                       f"\nManual install: {g.install} {g.path}{steam}"
+                       f"\nLinked personal spend: {php(self.store.prices().get(g.id))}"
+                       f"\n\nNotes\n{g.notes or 'No notes yet.'}")
+
+        async def chosen(key):
+            if key == "edit":
+                self.push_screen(Editor(self.store, g), self.saved)
+            elif key == "membership":
+                await self.change_membership(g)
+            elif key == "complete":
+                await self.apply_change(lambda: self.store.save(replace(g, status="Completed")),
+                                        "Completed. Still available in Library.")
+
+        self.push_screen(Details(g, description), chosen)
 
     async def action_switch_view(self):
-        self.backlog = not self.backlog
+        await self.switch_view("Library" if self.view == "Backlog" else "Backlog")
+
+    async def switch_view(self, view):
+        self.view = view
         self.say("")
         await self.reload_list()
+        self.focus_list()
+
+    async def on_button_pressed(self, event: Button.Pressed):
+        if self.screen is not self.screen_stack[0]:
+            return
+        key = event.button.id
+        if key in ("backlog", "library", "installed", "choose"):
+            await self.switch_view("Library" if key == "choose" else key.title())
+        elif key == "clear":
+            await self.apply_filters(Filters(sort=self.filters.sort), "Filters cleared.")
+        elif key == "search":
+            self.action_search()
+        elif key == "add":
+            self.action_new(open_library=True)
+        elif key == "filter":
+            self.action_filters()
+        elif key == "sort":
+            self.action_sort()
+        elif key == "actions":
+            self.action_menu()
+
+    def action_menu(self):
+        options = (
+            ("purchases", "Import purchases  ·  F6"), ("spending", "Spending  ·  Ctrl+T"),
+            ("stats", "Library statistics"), ("pick", "Pick from Backlog  ·  P"),
+            ("pick_installed", "Pick installed from Backlog  ·  I"),
+            ("hide", "Hide or show selected entry  ·  H"), ("delete", "Delete selected entry  ·  D"),
+            ("steam_sync", "Sync Steam library  ·  F7"), ("scan_installs", "Detect installations  ·  F8"),
+            ("backup", "Create backup  ·  Ctrl+B"), ("restore", "Restore snapshot  ·  Ctrl+R"),
+            ("help", "Keyboard help  ·  ?"),
+        )
+        self.push_screen(Choices("Actions", options),
+                         lambda action: getattr(self, f"action_{action}")() if action else None)
+
+    def action_sort(self):
+        async def chosen(value):
+            if value:
+                await self.apply_filters(replace(self.filters, sort=value), f"Sorted by {value.lower()}.")
+        self.push_screen(Choices("Sort games", [(value, value + ("  (current)" if value == self.filters.sort else ""))
+                                               for value in SORTS]), chosen)
 
     def action_search(self):
         search = self.query_one("#query", Input)
@@ -560,32 +860,35 @@ class BacklogApp(App):
         search = self.query_one("#query", Input)
         search.display = False
         search.value = self.filters.query
-        self.query_one(Entries).focus()
+        self.focus_list()
         self.say("")
 
     async def on_input_submitted(self, event: Input.Submitted):
-        await self.apply_filters(replace(self.filters, query=event.value.strip()))
+        event.stop()
         event.input.display = False
-        self.query_one(Entries).focus()
+        await self.apply_filters(replace(self.filters, query=event.value.strip()))
 
-    async def apply_filters(self, filters):
+    async def apply_filters(self, filters, message="Filters applied."):
         if filters is not None:
             self.filters = filters
             if self.preferences is not None:
                 try:
                     save_filters(self.preferences, filters)
                 except OSError:
-                    self.say("Could not save preferences.")
+                    message = "Filters applied for this session; could not save preferences."
             await self.reload_list()
+            self.say(message)
+            self.focus_list()
 
     def action_filters(self):
         self.push_screen(FilterDialog(self.filters), self.apply_filters)
 
     def action_help(self):
-        self.say("Arrows or j/k: move · Enter: details · Esc: back · /: search · Tab: next control"
+        self.push_screen(SteamResult("Keyboard help\n\n"
+                 "Arrows or j/k: move · Enter: details · Esc: back · /: search · Tab: next control"
                  "\nL: switch view · N/E: new/edit · B: queue/requeue/remove · H/D: hide/delete"
                  "\nF: filters · P/I: pick/installed-only · Ctrl+B/R: backup/restore · Ctrl+Q: quit"
-                 "\nF6: import purchases · Ctrl+T: spending · F7: Steam sync · F8: scan installs")
+                 "\nF6: import purchases · Ctrl+T: spending · F7: Steam sync · F8: scan installs"))
 
     def steam_action_allowed(self):
         if isinstance(self.focused, (Input, TextArea)) or self.steam_busy:
@@ -598,15 +901,18 @@ class BacklogApp(App):
     def action_steam_sync(self):
         if not self.steam_action_allowed():
             return
-        bound = self.store.steam_sync()
+        account = self.store.steam_account()
 
         async def request(identity, anchor, key):
             try:
                 self.store.verify_account(identity)
                 games = await asyncio.to_thread(fetch_owned, identity, anchor, key, self.steam_transport)
                 count = self.store.reconcile_steam(identity, games, self.backups)
-                return (f"Steam sync succeeded: {count} non-deleted app(s) returned. "
-                        "New entries are in Library, not queued. Not returned does not mean not owned.")
+                observed = self.store.steam_observation()[1]
+                return (f"Steam observations saved: {count} non-deleted app(s) returned.\n"
+                        f"Observation time: {observed}\n"
+                        "Completeness unverified; omitted entries unchanged. "
+                        "New entries are in Library, not queued.")
             except SyncError as error:
                 return str(error)
             except LOCAL_ERRORS:
@@ -617,7 +923,7 @@ class BacklogApp(App):
                 await self.reload_list()
                 self.push_screen(SteamResult(text))
 
-        self.push_screen(SteamDialog(bound[0] if bound else None, request), finished)
+        self.push_screen(SteamDialog(account, request), finished)
 
     def action_scan_installs(self):
         if not self.steam_action_allowed():
@@ -666,32 +972,57 @@ class BacklogApp(App):
         self.push_screen(PurchaseInput(self.backups is not None), preview)
 
     def action_spending(self):
-        self.say(spending_text(self.store.purchase_totals()))
+        self.push_screen(SteamResult(f"Spending (PHP)\n\n{spending_text(self.store.purchase_totals())}"))
+
+    def action_stats(self):
+        games = self.store.list(Filters(show_hidden=True))
+        visible = [game for game in games if not game.hidden]
+        counts = "\n".join(f"{status}: {sum(g.status == status for g in visible)}" for status in STATUSES)
+        purchases = self.store.purchases()
+        gifts = "\n".join(f"{kind}: {sum(p.gift == kind for p in purchases)}" for kind in GIFTS)
+        self.push_screen(SteamResult(
+            f"Library statistics\n\nLibrary entries: {len(games)} ({len(games) - len(visible)} hidden)\n"
+            f"Visible backlog: {sum(g.backlog for g in visible)}\n"
+            f"Visible installed: {sum(g.effective_install == 'Installed' for g in visible)}\n"
+            f"{counts}\n\nPurchase occurrences: {len(purchases)}\n{gifts}\n"
+            f"{spending_text(spending(purchases))}"
+        ))
 
     async def saved(self, game_id):
         if game_id is not None:
             self.say("Saved. New games appear in the Library until queued.")
             await self.reload_list(game_id)
 
-    def action_new(self):
-        self.push_screen(Editor(self.store, Game("")), self.saved)
+    def action_new(self, open_library=False):
+        async def added(game_id):
+            if game_id is not None and open_library:
+                self.view = "Library"
+            await self.saved(game_id)
+            if game_id is not None:
+                self.focus_list()
+        self.push_screen(Editor(self.store, Game("")), added)
 
     def action_edit(self):
         if game := self.current():
             self.push_screen(Editor(self.store, game), self.saved)
 
-    async def apply_change(self, operation):
+    async def apply_change(self, operation, message="Change saved."):
         try:
             operation()
         except LOCAL_ERRORS:
             self.say("Operation failed; no change applied.")
         else:
-            self.say("")
             await self.reload_list()
+            self.say(message)
+            self.focus_list()
 
     async def action_membership(self):
         if game := self.current():
-            await self.apply_change(lambda: self.store.set_backlog(game, not game.backlog))
+            await self.change_membership(game)
+
+    async def change_membership(self, game):
+        await self.apply_change(lambda: self.store.set_backlog(game, not game.backlog),
+                                "Removed from Backlog." if game.backlog else "Added to Backlog.")
 
     def confirm_change(self, prompt, operation):
         async def confirmed(ok):
@@ -712,7 +1043,11 @@ class BacklogApp(App):
 
     def action_pick(self, installed_only=False):
         game = self.store.pick(installed_only=installed_only)
-        self.say(f"Picked: {game.title}" if game else "No eligible backlog entries.")
+        if game:
+            self.show_details(game)
+        else:
+            self.say("No eligible installed backlog entries. Try Pick from Backlog." if installed_only
+                     else "No eligible backlog entries. Queue an unfinished game from Library.")
 
     def action_pick_installed(self):
         self.action_pick(installed_only=True)
@@ -745,6 +1080,7 @@ class BacklogApp(App):
                 else:
                     await self.reload_list()
                     self.say(f"Restored. Recovery saved: {recovery}")
+                    self.focus_list()
 
             self.push_screen(Confirm("Replace the library with this snapshot?"), confirmed)
 

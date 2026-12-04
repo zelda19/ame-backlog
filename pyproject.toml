@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ame-backlog"
-version = "0.1.0"
+version = "1.0.0"
 description = "Offline terminal game library and backlog"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["textual>=1", "srctools==2.7.0"]
+dependencies = ["textual>=8.2.8,<9", "srctools==2.7.0"]
 
 [project.scripts]
 ame-backlog = "ame_backlog.cli:main"
