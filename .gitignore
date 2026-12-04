@@ -3,6 +3,7 @@
 /dist/
 /.venv/
 /backups/
+/docs/
 **/ame-backlog/backups/
 /purchases/
 /credentials/
