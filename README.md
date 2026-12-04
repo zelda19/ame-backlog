@@ -23,8 +23,6 @@ The v1.0 milestone passed independent review and real-terminal checks. I confirm
 - This doesn't establish library or DLC completeness
 - Real-drive detection remains unverified
 
-Docs: [plan](docs/06-plan.md) · [product requirements](docs/01-prd.md) · [release notes](RELEASE-NOTES.md)
-
 ---
 
 ## Installation
